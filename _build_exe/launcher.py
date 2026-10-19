@@ -1,6 +1,6 @@
 """VisionForge.exe 런처 — build_exe.bat 으로 빌드한다.
 
-exe 안에 앱 소스(APP_FILES)를 넣어 두고, 실행할 때마다 exe 옆 폴더로 복사한 뒤
+exe 안에 앱 소스와 창 아이콘(APP_FILES)을 넣어 두고, 실행할 때마다 exe 옆 폴더로 복사한 뒤
 conda 'visionforge' 환경의 python 으로 main.py 를 띄운다. exe 하나만 옮기면
 최신 소스가 같이 배포되는 구조다.
 
@@ -22,7 +22,7 @@ CONDA_CANDIDATES = [
 
 APP_FILES = [
     'main.py', 'main_window.py', 'canvas_widget.py', 'infer_worker.py',
-    'utils.py', 'yolox_seg.py', 'visionforge.json',
+    'utils.py', 'yolox_seg.py', 'visionforge.json', 'icon.png',
 ]
 
 APP_DIR    = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).parent

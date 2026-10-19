@@ -14,6 +14,7 @@ SET PATH=%ENV%;%ENV%\Library\bin;%PATH%
 
 "%PY%" -m PyInstaller --noconfirm --clean --onefile --windowed ^
     --name VisionForge ^
+    --icon "%SRC%\icon.ico" ^
     --distpath "%~dp0dist" --workpath "%~dp0work" --specpath "%~dp0work" ^
     --add-data "%SRC%\main.py;." ^
     --add-data "%SRC%\main_window.py;." ^
@@ -22,6 +23,7 @@ SET PATH=%ENV%;%ENV%\Library\bin;%PATH%
     --add-data "%SRC%\utils.py;." ^
     --add-data "%SRC%\yolox_seg.py;." ^
     --add-data "%SRC%\visionforge.json;." ^
+    --add-data "%SRC%\icon.png;." ^
     launcher.py
 IF ERRORLEVEL 1 (
     echo [FAIL] build failed
