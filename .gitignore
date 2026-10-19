@@ -1,0 +1,5 @@
+__pycache__/
+*.exe
+_backup_*/
+_build_exe/work/
+_build_exe/dist/

@@ -1,0 +1,123 @@
+{
+    "workspace_dir": "D:/train/vf/workspace",
+    "dataset_dir": "D:/train/vf/dataset",
+    "weights_dir": "D:/train/vf/weights",
+    "yolov11_models": [
+        {
+            "name": "backbone",
+            "weight_file": "bb_seg.torchscript",
+            "backend": "yolox",
+            "mask_threshold": 0.8,
+            "train_size": [
+                1600,
+                640
+            ],
+            "score_threshold": 0.7,
+            "iou_threshold": 0.7,
+            "class_name": "bb",
+            "crop_box": [
+                15,
+                10,
+                98,
+                90
+            ],
+            "top_k": 27
+        },
+        {
+            "name": "backfat",
+            "weight_file": "bf_seg.torchscript",
+            "backend": "yolox",
+            "mask_threshold": 0.54,
+            "train_size": [
+                1024,
+                1280
+            ],
+            "score_threshold": 0.25,
+            "class_name": "bf",
+            "crop_box": [
+                10,
+                5,
+                99,
+                70
+            ],
+            "top_k": 1
+        },
+        {
+            "name": "halfbone",
+            "weight_file": "hb_seg.torchscript",
+            "backend": "yolox",
+            "mask_threshold": 0.8,
+            "train_size": [
+                544,
+                512
+            ],
+            "score_threshold": 0.25,
+            "class_name": "hb",
+            "crop_box": [
+                10,
+                20,
+                30,
+                65
+            ],
+            "top_k": 1
+        },
+        {
+            "name": "pig",
+            "weight_file": "pig_seg.torchscript",
+            "backend": "yolox",
+            "mask_threshold": 0.85,
+            "train_size": [
+                800,
+                352
+            ],
+            "score_threshold": 0.25,
+            "class_name": "pig",
+            "crop_box": [
+                0,
+                0,
+                0,
+                0
+            ],
+            "top_k": 1
+        },
+        {
+            "name": "multifidus",
+            "weight_file": "mf_seg.torchscript",
+            "backend": "yolox",
+            "mask_threshold": 0.8,
+            "train_size": [
+                480,
+                512
+            ],
+            "score_threshold": 0.25,
+            "class_name": "mf",
+            "crop_box": [
+                20,
+                10,
+                40,
+                60
+            ],
+            "top_k": 1
+        },
+        {
+            "name": "section",
+            "weight_file": "section_seg.torchscript",
+            "backend": "yolox",
+            "mask_threshold": 0.75,
+            "train_size": [
+                800,
+                320
+            ],
+            "score_threshold": 0.25,
+            "class_name": "st",
+            "crop_box": [
+                0,
+                0,
+                0,
+                0
+            ],
+            "top_k": 20,
+            "num_classes": 7
+        }
+    ]
+}
