@@ -160,8 +160,9 @@ def make_label_set(name, classes_text, existing):
     classes = [c.strip() for c in classes_text.replace('，', ',').split(',') if c.strip()]
     if not name or any(ch in '\\/:*?"<>|' for ch in name) or name in ('.', '..'):
         return '폴더 이름으로 쓸 수 있는 이름을 넣어 주세요.'
-    if name in existing:
-        return f'"{name}" 은(는) 이미 있습니다.'
+    # 내보내기 폴더가 class_name 이고 Windows 폴더는 대소문자를 가리지 않는다
+    if name.lower() in {e.lower() for e in existing}:
+        return f'"{name}" 은(는) 이미 있는 세트 이름·폴더 이름과 겹칩니다.'
     if not classes:
         return '클래스를 하나 이상 넣어 주세요.'
     if len(set(classes)) != len(classes):
@@ -805,6 +806,7 @@ class MainWindow(QMainWindow):
     # ── 모델/모드 변경 ───────────────────────────────────────────────────
 
     def _on_model_changed(self, _index):
+        self.canvas.sam_commit()   # 미리보기는 바꾸기 전 세트의 클래스 번호로 확정
         cfg = self._selected_model_cfg()
         if cfg is None:
             return
@@ -927,7 +929,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f'클래스 추가: {name} ({len(names)})')
 
     def _new_label_set(self):
-        dlg = NewLabelSetDialog([m['name'] for m in self.models_cfg], self)
+        dlg = NewLabelSetDialog([v for m in self.models_cfg
+                                 for v in (m['name'], m.get('class_name', m['name']))], self)
         if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.result_cfg:
             return
         self.models_cfg.append(dlg.result_cfg)
@@ -1768,6 +1771,7 @@ class MainWindow(QMainWindow):
                 return
             self.stop_inference()
 
+        self.canvas.sam_commit()   # 확정 전 SAM 결과도 '저장하지 않은 변경'에 넣는다
         if self.cur_idx >= 0 and self.canvas.modified:
             self.modified_set.add(self.file_list[self.cur_idx])
 
