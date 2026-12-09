@@ -22,6 +22,7 @@ SET PATH=%ENV%;%ENV%\Library\bin;%PATH%
     --add-data "%SRC%\infer_worker.py;." ^
     --add-data "%SRC%\utils.py;." ^
     --add-data "%SRC%\yolox_seg.py;." ^
+    --add-data "%SRC%\sam_helper.py;." ^
     --add-data "%SRC%\visionforge.json;." ^
     --add-data "%SRC%\icon.png;." ^
     launcher.py

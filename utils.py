@@ -17,6 +17,25 @@ def load_config():
         return json.load(f)
 
 
+def save_config(config):
+    # 임시 파일에 쓰고 바꿔 끼워, 쓰다 실패해도 기존 설정이 남게 한다
+    tmp = CONFIG_PATH.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(config, ensure_ascii=False, indent=4), encoding='utf-8')
+    tmp.replace(CONFIG_PATH)
+
+
+def class_names(cfg):
+    """라벨 세트의 클래스 이름 목록. txt 에는 이 목록의 번호(0부터)가 저장된다."""
+    if not cfg:
+        return []
+    if cfg.get('classes'):
+        return list(cfg['classes'])
+    n = cfg.get('num_classes', 1)
+    if n > 1:
+        return [f's{i + 1}' for i in range(n)]   # build_coco.py 의 section 이름과 같다
+    return [cfg.get('class_name') or cfg.get('name', 'cls')]
+
+
 # cv2.imread / imwrite 는 Windows 에서 한글 등 비 ASCII 경로를 못 읽는다(None 반환).
 # 파일은 numpy 로 읽고 쓰고, 디코드/인코드만 cv2 에 맡긴다.
 def imread(path, flags=None):

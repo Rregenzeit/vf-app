@@ -13,8 +13,14 @@ COLORS = [
 ]
 
 
+SAM_LINE = QColor('#FFE600')
+SAM_POS  = QColor('#4FA3F7')   # 포함 점
+SAM_NEG  = QColor('#FF9A3C')   # 제외 점
+
+
 class ImageCanvas(QWidget):
     shapes_changed = pyqtSignal()
+    sam_changed    = pyqtSignal()   # 박스/점이 바뀜 -> 메인 창이 SAM을 돌려 sam_poly 를 채운다
 
     def __init__(self):
         super().__init__()
@@ -59,8 +65,35 @@ class ImageCanvas(QWidget):
         self.show_shapes     = True
         self._source_color_map = {}
         self.draw_cls = 0
+        self.class_names = []
+
+        # SAM 박스 모드: 좌표는 모두 정규화(0~1)
+        self.sam_box  = None       # (nx1, ny1, nx2, ny2)
+        self.sam_pts  = []         # [(nx, ny, label)]  label 1=포함 0=제외
+        self.sam_poly = None       # SAM 결과 미리보기 외곽선
+        self.sam_drag = None       # [시작 QPointF, 현재 QPointF, 박스로 볼지]
+        self.sam_fill = False
+
+    def cls_label(self, cls):
+        return self.class_names[cls] if 0 <= cls < len(self.class_names) else f'cls {cls}'
+
+    def sam_reset(self):
+        self.sam_box, self.sam_pts, self.sam_poly, self.sam_drag = None, [], None, None
+        self.update()
+
+    def sam_commit(self):
+        if not self.sam_poly or len(self.sam_poly) < 3:
+            return False
+        self.save_history()
+        self.shapes.append({'cls': self.draw_cls, 'pts': list(self.sam_poly)})
+        self.sel_idx = len(self.shapes) - 1
+        self.modified = True
+        self.sam_reset()
+        self.shapes_changed.emit()
+        return True
 
     def load_image(self, path):
+        self.sam_reset()
         self.pixmap  = QPixmap(str(path))
         self.orig_w  = self.pixmap.width()
         self.orig_h  = self.pixmap.height()
@@ -105,7 +138,7 @@ class ImageCanvas(QWidget):
         self.scale = 1.0
         self.crop_box = None
         self._source_color_map = {}
-        self.update()
+        self.sam_reset()
 
     def fit_view(self):
         if not self.pixmap:
@@ -181,9 +214,9 @@ class ImageCanvas(QWidget):
                 if cpts:
                     p.setFont(QFont('Arial', 9))
                     p.setPen(QPen(QColor(0, 0, 0, 160)))
-                    p.drawText(cpts[0] + QPointF(5, -5), f'cls {s["cls"]}')
+                    p.drawText(cpts[0] + QPointF(5, -5), self.cls_label(s['cls']))
                     p.setPen(QPen(col))
-                    p.drawText(cpts[0] + QPointF(4, -6), f'cls {s["cls"]}')
+                    p.drawText(cpts[0] + QPointF(4, -6), self.cls_label(s['cls']))
 
                 if is_sel and self.mode == 'edit':
                     if 0 <= self.hover_seg < len(cpts):
@@ -225,7 +258,33 @@ class ImageCanvas(QWidget):
                 p.setBrush(QBrush(white))
                 p.drawEllipse(pt, r, r)
 
+        if self.mode == 'sam':
+            self._paint_sam(p)
+
         p.end()
+
+    def _paint_sam(self, p):
+        if self.sam_poly:
+            poly = QPolygonF([self.tc(nx, ny) for nx, ny in self.sam_poly])
+            if self.sam_fill:
+                fill = QColor(SAM_LINE); fill.setAlpha(60)
+                p.setBrush(QBrush(fill))
+            else:
+                p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(SAM_LINE, 2))
+            p.drawPolygon(poly)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if self.sam_drag and self.sam_drag[2]:
+            p.setPen(QPen(QColor('white'), 1.5, Qt.PenStyle.DashLine))
+            p.drawRect(QRectF(self.sam_drag[0], self.sam_drag[1]).normalized())
+        elif self.sam_box:
+            p.setPen(QPen(QColor('white'), 1.5, Qt.PenStyle.DashLine))
+            p.drawRect(QRectF(self.tc(*self.sam_box[:2]), self.tc(*self.sam_box[2:])))
+        for nx, ny, lb in self.sam_pts:
+            c = SAM_POS if lb else SAM_NEG
+            p.setPen(QPen(QColor('#111'), 2))
+            p.setBrush(QBrush(c))
+            p.drawEllipse(self.tc(nx, ny), 7, 7)
 
     def wheelEvent(self, e):
         pos = e.position()
@@ -240,6 +299,15 @@ class ImageCanvas(QWidget):
             self.panning   = True
             self.pan_start = pos
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+
+        if self.mode == 'sam':
+            if e.button() == Qt.MouseButton.LeftButton and self.pixmap:
+                self.sam_drag = [pos, pos, False]
+            elif e.button() == Qt.MouseButton.RightButton and self.sam_box:
+                self.sam_pts.append((*self.tn(mx, my), 0))
+                self.sam_changed.emit()
+                self.update()
             return
 
         if self.mode == 'draw' and e.button() == Qt.MouseButton.LeftButton:
@@ -312,6 +380,15 @@ class ImageCanvas(QWidget):
             self.update()
             return
 
+        if self.mode == 'sam':
+            if self.sam_drag:
+                start = self.sam_drag[0]
+                # 5px 넘게 끌면 박스 그리기, 아니면 점 클릭으로 본다
+                moved = self.sam_drag[2] or abs(mx - start.x()) > 5 or abs(my - start.y()) > 5
+                self.sam_drag = [start, pos, moved]
+                self.update()
+            return
+
         if self.mode == 'draw':
             self.draw_cursor = pos
             if self.freehand:
@@ -366,12 +443,27 @@ class ImageCanvas(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, e):
+        if self.mode == 'sam' and self.sam_drag and e.button() == Qt.MouseButton.LeftButton:
+            start, end, moved = self.sam_drag
+            self.sam_drag = None
+            if moved:
+                self.sam_commit()   # 새 박스를 그리면 앞의 결과는 자동 확정
+                x1, y1 = self.tn(min(start.x(), end.x()), min(start.y(), end.y()))
+                x2, y2 = self.tn(max(start.x(), end.x()), max(start.y(), end.y()))
+                self.sam_box = (max(0.0, x1), max(0.0, y1), min(1.0, x2), min(1.0, y2))
+                self.sam_pts, self.sam_poly = [], None
+                self.sam_changed.emit()
+            elif self.sam_box:
+                self.sam_pts.append((*self.tn(end.x(), end.y()), 1))
+                self.sam_changed.emit()
+            self.update()
+            return
         was_dragging = self.dragging
         self.dragging = False
         self.drag_pt  = -1
         if self.panning:
             self.panning = False
-            cursor = Qt.CursorShape.CrossCursor if self.mode in ('edit', 'draw') else Qt.CursorShape.ArrowCursor
+            cursor = Qt.CursorShape.CrossCursor if self.mode in ('edit', 'draw', 'sam') else Qt.CursorShape.ArrowCursor
             self.setCursor(cursor)
         if was_dragging and self.modified:
             self.shapes_changed.emit()
@@ -386,6 +478,23 @@ class ImageCanvas(QWidget):
 
     def keyPressEvent(self, e):
         k = e.key()
+        if self.mode == 'sam':
+            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.sam_commit()
+                return
+            if k == Qt.Key.Key_Escape:
+                self.sam_reset()
+                return
+            if k == Qt.Key.Key_Backspace:
+                if self.sam_pts:
+                    self.sam_pts.pop()
+                    self.sam_changed.emit()
+                    self.update()
+                return
+            if k == Qt.Key.Key_F and not e.isAutoRepeat():
+                self.sam_fill = not self.sam_fill
+                self.update()
+                return
         if k == Qt.Key.Key_Escape:
             if self.draw_pts:
                 self.draw_pts = []
@@ -439,7 +548,7 @@ class ImageCanvas(QWidget):
     def keyReleaseEvent(self, e):
         if e.key() == Qt.Key.Key_Control:
             self.ctrl_down = False
-            cursor = Qt.CursorShape.CrossCursor if self.mode in ('edit', 'draw') else Qt.CursorShape.ArrowCursor
+            cursor = Qt.CursorShape.CrossCursor if self.mode in ('edit', 'draw', 'sam') else Qt.CursorShape.ArrowCursor
             self.setCursor(cursor)
         elif e.key() == Qt.Key.Key_F and self.freehand and not e.isAutoRepeat():
             self.freehand = False
@@ -500,9 +609,11 @@ class ImageCanvas(QWidget):
     def set_mode(self, m):
         if self.mode == 'draw' and m != 'draw':
             self.draw_pts = []
+        if m != 'sam' and not self.sam_commit():
+            self.sam_reset()
         self.mode = m
         self.hover_pt = self.hover_seg = -1
-        if m in ('edit', 'draw'):
+        if m in ('edit', 'draw', 'sam'):
             self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)

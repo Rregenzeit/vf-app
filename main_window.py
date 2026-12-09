@@ -10,7 +10,8 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QSplitter, QListWidget, QListWidgetItem, QPushButton, QComboBox,
     QLabel, QFileDialog, QStatusBar, QSizePolicy, QMessageBox,
-    QProgressBar, QMenu, QDialog, QScrollArea, QSpinBox,
+    QProgressBar, QMenu, QDialog, QScrollArea, QInputDialog, QLineEdit,
+    QFormLayout, QDialogButtonBox,
 )
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import (
@@ -20,11 +21,12 @@ from PyQt6.QtGui import (
 from utils import (
     load_config, parse_txt, to_txt_content, is_undetected,
     collect_delete_targets, workspace_paths, to_crop_shapes,
-    load_meta, save_meta, imread, imwrite,
+    load_meta, save_meta, imread, imwrite, save_config, class_names,
     APP_DIR, IMG_EXTS,
 )
 from canvas_widget import ImageCanvas
 from infer_worker import InferWorker
+from sam_helper import SamHelper
 
 
 class ExportPreviewDialog(QDialog):
@@ -118,6 +120,56 @@ class ExportPreviewDialog(QDialog):
         layout.addLayout(btn_row)
 
 
+class NewLabelSetDialog(QDialog):
+    """모델 없이 SAM/손으로 칠할 새 라벨 세트. 이름은 학습데이터 폴더 이름이 된다."""
+
+    def __init__(self, existing_names, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('새 라벨 세트 만들기')
+        self.existing = set(existing_names)
+        self.result_cfg = None
+        form = QFormLayout(self)
+        self.ed_name = QLineEdit()
+        self.ed_name.setPlaceholderText('예: loin  (dataset/<이름>/ 으로 내보냄)')
+        self.ed_classes = QLineEdit()
+        self.ed_classes.setPlaceholderText('예: 지방, 살코기  (쉼표로 구분, 나중에 추가 가능)')
+        form.addRow('이름', self.ed_name)
+        form.addRow('클래스', self.ed_classes)
+        note = QLabel('자르기 영역·학습 크기 없이 원본 그대로 내보냅니다.')
+        note.setStyleSheet('color:#888;font-size:11px')
+        form.addRow(note)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText('만들기')
+        btns.accepted.connect(self._check)
+        btns.rejected.connect(self.reject)
+        form.addRow(btns)
+        self.resize(420, 0)
+
+    def _check(self):
+        cfg = make_label_set(self.ed_name.text(), self.ed_classes.text(), self.existing)
+        if isinstance(cfg, str):
+            QMessageBox.warning(self, '확인', cfg)
+            return
+        self.result_cfg = cfg
+        self.accept()
+
+
+def make_label_set(name, classes_text, existing):
+    """새 라벨 세트 설정을 만든다. 입력이 잘못됐으면 안내 문장(str)을 돌려준다."""
+    name = name.strip()
+    classes = [c.strip() for c in classes_text.replace('，', ',').split(',') if c.strip()]
+    if not name or any(ch in '\\/:*?"<>|' for ch in name) or name in ('.', '..'):
+        return '폴더 이름으로 쓸 수 있는 이름을 넣어 주세요.'
+    if name in existing:
+        return f'"{name}" 은(는) 이미 있습니다.'
+    if not classes:
+        return '클래스를 하나 이상 넣어 주세요.'
+    if len(set(classes)) != len(classes):
+        return '같은 클래스 이름이 두 번 들어갔습니다.'
+    return {'name': name, 'class_name': name, 'classes': classes,
+            'crop_box': [0, 0, 0, 0], 'train_size': [0, 0]}
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -140,6 +192,7 @@ class MainWindow(QMainWindow):
         self.modified_set        = set()
         self.session_modified_set = set()
         self.infer_worker  = None
+        self.sam = SamHelper(self.weights_dir)
         self.infer_pending = 0   # 제출했지만 결과(완료/오류)가 아직 안 온 작업 수
         self.infer_last_device = 'unknown'
         self.infer_stop_msg    = None
@@ -241,6 +294,7 @@ class MainWindow(QMainWindow):
         # ── 중앙: 캔버스 ────────────────────────────────────────────────
         self.canvas = ImageCanvas()
         self.canvas.shapes_changed.connect(self._refresh_shape_list)
+        self.canvas.sam_changed.connect(self._on_sam_changed)
         splitter.addWidget(self.canvas)
 
         # ── 오른쪽: 컨트롤 ─────────────────────────────────────────────
@@ -271,6 +325,11 @@ class MainWindow(QMainWindow):
             self.label_combo.addItem(m['name'])
         self.label_combo.currentIndexChanged.connect(self._on_model_changed)
         rv.addWidget(self.label_combo)
+        btn_new_set = QPushButton('＋ 새 라벨 세트')
+        btn_new_set.setFixedHeight(26)
+        btn_new_set.setToolTip('모델 없이 SAM으로 칠할 새 라벨 종류를 만듭니다')
+        btn_new_set.clicked.connect(self._new_label_set)
+        rv.addWidget(btn_new_set)
 
         self.btn_infer = QPushButton('▶ 추론 실행')
         self.btn_infer.setStyleSheet(_S_INF)
@@ -288,7 +347,7 @@ class MainWindow(QMainWindow):
         self.btn_stop.setStyleSheet(_S_STOP)
         self.btn_stop.setFixedHeight(30)
         self.btn_stop.clicked.connect(self.stop_inference)
-        self.btn_stop.setEnabled(False)
+        self.btn_stop.setVisible(False)   # 추론 중에만 '폴더 전체 추론' 자리에 보인다
         rv.addWidget(self.btn_stop)
 
         rv.addWidget(self._sep())
@@ -318,33 +377,37 @@ class MainWindow(QMainWindow):
 
         # ── 편집 모드 ──
         rv.addWidget(self._section_label('편집 모드'))
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(4)
         self.btn_sel  = QPushButton('선택 (1)')
         self.btn_edit = QPushButton('편집 (2)')
-        self.btn_draw = QPushButton('폴리곤 그리기 (3)')
-        for b in (self.btn_sel, self.btn_edit, self.btn_draw):
-            b.setCheckable(True)
-            b.setFixedHeight(28)
+        self.btn_draw = QPushButton('폴리곤 (3)')
+        self.btn_sam  = QPushButton('SAM 박스 (4)')
+        self.btn_sam.setToolTip('박스를 드래그하면 SAM이 외곽선을 잡습니다')
+        # 1 2 / 3 4 순서로 두 줄
+        for pair in ((self.btn_sel, self.btn_edit), (self.btn_draw, self.btn_sam)):
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            for b in pair:
+                b.setCheckable(True)
+                b.setFixedHeight(30)
+                row.addWidget(b)
+            rv.addLayout(row)
         self.btn_sel.setChecked(True)
         self.btn_sel.clicked.connect(lambda: self._set_mode('select'))
         self.btn_edit.clicked.connect(lambda: self._set_mode('edit'))
         self.btn_draw.clicked.connect(lambda: self._set_mode('draw'))
-        mode_row.addWidget(self.btn_sel)
-        mode_row.addWidget(self.btn_edit)
-        rv.addLayout(mode_row)
-        rv.addWidget(self.btn_draw)
+        self.btn_sam.clicked.connect(lambda: self._set_mode('sam'))
 
         cls_row = QHBoxLayout()
         cls_row.setSpacing(4)
-        cls_row.addWidget(QLabel('그리기 클래스:'))
-        self.draw_cls_spin = QSpinBox()
-        self.draw_cls_spin.setMinimum(0)
-        self.draw_cls_spin.setMaximum(0)
-        self.draw_cls_spin.setFixedWidth(60)
-        self.draw_cls_spin.valueChanged.connect(self._on_draw_cls_changed)
-        cls_row.addWidget(self.draw_cls_spin)
-        cls_row.addStretch()
+        cls_row.addWidget(QLabel('클래스:'))
+        self.draw_cls_combo = QComboBox()
+        self.draw_cls_combo.currentIndexChanged.connect(self._on_draw_cls_changed)
+        cls_row.addWidget(self.draw_cls_combo, 1)
+        btn_add_cls = QPushButton('＋')
+        btn_add_cls.setFixedSize(28, 26)
+        btn_add_cls.setToolTip('이 라벨 세트에 클래스 추가')
+        btn_add_cls.clicked.connect(self._add_class)
+        cls_row.addWidget(btn_add_cls)
         self.draw_cls_widget = QWidget()
         self.draw_cls_widget.setLayout(cls_row)
         rv.addWidget(self.draw_cls_widget)
@@ -404,12 +467,6 @@ class MainWindow(QMainWindow):
         save_row.addWidget(btn_save_all)
         rv.addLayout(save_row)
 
-        self.btn_delete = QPushButton('🗑 이미지 삭제')
-        self.btn_delete.setStyleSheet(_S_DEL)
-        self.btn_delete.setFixedHeight(30)
-        self.btn_delete.clicked.connect(self.delete_current)
-        rv.addWidget(self.btn_delete)
-
         self.btn_export = QPushButton('📦 학습데이터 만들기')
         self.btn_export.setStyleSheet(_S_EXP)
         self.btn_export.setFixedHeight(30)
@@ -418,27 +475,19 @@ class MainWindow(QMainWindow):
 
         rv.addWidget(self._sep())
 
-        # ── 단축키 안내 ──
-        hint = QLabel(
-            '<span style="color:#666;font-size:11px">'
-            '<b style="color:#888">모드 전환</b><br>'
-            '1 선택 &nbsp;|&nbsp; 2 편집 &nbsp;|&nbsp; 3 그리기<br>'
-            'A/D 파일이동 &nbsp;|&nbsp; H 오버레이 &nbsp;|&nbsp; C crop_box<br>'
-            '<br>'
-            '<b style="color:#888">그리기</b><br>'
-            '클릭: 꼭짓점 추가 &nbsp;|&nbsp; F+드래그: 자유형<br>'
-            '첫 점 근처 클릭: 완성 &nbsp;|&nbsp; Backspace: 취소<br>'
-            'ESC: 그리기 취소<br>'
-            '<br>'
-            '<b style="color:#888">편집 모드</b><br>'
-            '드래그: 이동 &nbsp;|&nbsp; X: 삭제 &nbsp;|&nbsp; 선분 클릭: 삽입<br>'
-            '<br>'
-            '<b style="color:#888">공통</b><br>'
-            '휠: 줌 &nbsp;|&nbsp; Ctrl+드래그: 화면이동 &nbsp;|&nbsp; Ctrl+Z: 되돌리기'
-            '</span>'
-        )
-        hint.setTextFormat(Qt.TextFormat.RichText)
-        rv.addWidget(hint)
+        # ── 단축키 안내 (지금 모드 것만) ──
+        self.hint = QLabel()
+        self.hint.setTextFormat(Qt.TextFormat.RichText)
+        self.hint.setWordWrap(True)
+        rv.addWidget(self.hint)
+        self._update_hint('select')
+
+        rv.addWidget(self._sep())
+        self.btn_delete = QPushButton('🗑 이미지 삭제')
+        self.btn_delete.setStyleSheet(_S_DEL + ';font-size:11px')
+        self.btn_delete.setFixedHeight(24)
+        self.btn_delete.clicked.connect(self.delete_current)
+        rv.addWidget(self.btn_delete)
 
         splitter.addWidget(right)
         splitter.setSizes([220, 940, 240])
@@ -453,6 +502,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setVisible(False)
 
         QShortcut(QKeySequence('Ctrl+S'), self, self.save_current)
+        QShortcut(QKeySequence('S'),      self, self.save_current)
         QShortcut(QKeySequence('A'),      self, lambda: self._navigate_safe(-1))
         QShortcut(QKeySequence('D'),      self, lambda: self._navigate_safe(1))
         QShortcut(QKeySequence('Left'),   self, lambda: self._navigate_safe(-1))
@@ -460,6 +510,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence('1'),      self, lambda: self._set_mode('select'))
         QShortcut(QKeySequence('2'),      self, lambda: self._set_mode('edit'))
         QShortcut(QKeySequence('3'),      self, lambda: self._set_mode('draw'))
+        QShortcut(QKeySequence('4'),      self, lambda: self._set_mode('sam'))
         QShortcut(QKeySequence('H'),      self, self._hotkey_toggle_shapes)
         QShortcut(QKeySequence('C'),      self, self._hotkey_toggle_crop_box)
         self._set_mode('select')
@@ -563,12 +614,40 @@ class MainWindow(QMainWindow):
         lbl.setStyleSheet('color:#888;font-size:10px;padding:4px 0 1px')
         return lbl
 
+    _HINTS = {
+        'select': ('선택 (1)', '클릭: 도형 선택 &nbsp;|&nbsp; Delete: 도형 삭제'),
+        'edit':   ('편집 (2)', '드래그: 점 이동 &nbsp;|&nbsp; X: 점 삭제<br>선분 클릭: 점 삽입'),
+        'draw':   ('폴리곤 (3)', '클릭: 꼭짓점 추가 &nbsp;|&nbsp; F+드래그: 자유형<br>'
+                                 '첫 점 근처 클릭: 완성<br>Backspace: 점 취소 &nbsp;|&nbsp; Esc: 취소'),
+        'sam':    ('SAM 박스 (4)', '드래그: 박스 &nbsp;|&nbsp; 좌클릭: 포함 &nbsp;|&nbsp; 우클릭: 제외<br>'
+                                  '다음 박스·이동·저장 시 자동 확정<br>'
+                                  'Esc: 버림 &nbsp;|&nbsp; Backspace: 점 취소 &nbsp;|&nbsp; F: 채우기'),
+    }
+
+    def _update_hint(self, m):
+        title, body = self._HINTS[m]
+        self.hint.setText(
+            '<span style="color:#9a9a9a;font-size:12px">'
+            f'<b style="color:#ffb74d">{title}</b><br>{body}<br><br>'
+            '<b style="color:#c8c8c8">공통</b><br>'
+            '1~4 모드 &nbsp;|&nbsp; S 저장 &nbsp;|&nbsp; A/D 이동<br>'
+            'H 오버레이 &nbsp;|&nbsp; C crop_box &nbsp;|&nbsp; Ctrl+Z 되돌리기<br>'
+            '휠 줌 &nbsp;|&nbsp; Ctrl+드래그 화면이동</span>')
+
     def _set_mode(self, m):
         _ON = 'background:#5c3a00;color:#ffb74d;border:1px solid #ffb74d;padding:4px'
         self.canvas.set_mode(m)
-        for btn, mode in ((self.btn_sel, 'select'), (self.btn_edit, 'edit'), (self.btn_draw, 'draw')):
+        for btn, mode in ((self.btn_sel, 'select'), (self.btn_edit, 'edit'),
+                          (self.btn_draw, 'draw'), (self.btn_sam, 'sam')):
             btn.setChecked(mode == m)
             btn.setStyleSheet(_ON if mode == m else '')
+        self._update_hint(m)
+        if m == 'sam':
+            if not self.sam.available():
+                self.statusBar().showMessage(f'SAM 가중치 없음: {self.sam.weight}')
+            else:
+                self.statusBar().showMessage('SAM: 칠할 영역을 박스로 드래그하세요')
+            self.canvas.setFocus()
 
     def _move_to_screen_center(self):
         screen = self.screen()
@@ -630,6 +709,8 @@ class MainWindow(QMainWindow):
         self.btn_infer.setEnabled(not running)
         self.btn_infer_all.setEnabled(not running)
         self.btn_stop.setEnabled(running)
+        self.btn_stop.setVisible(running)
+        self.btn_infer_all.setVisible(not running)
         self.btn_open.setEnabled(not running)
         self.label_combo.setEnabled(not running)
         self.btn_delete.setEnabled(not running)
@@ -804,29 +885,124 @@ class MainWindow(QMainWindow):
         cfg = self._selected_model_cfg()
         self.canvas.set_crop_box(cfg.get('crop_box') if cfg else None)
 
-    def _update_draw_cls_ui(self):
-        cfg = self._selected_model_cfg()
-        num_classes = cfg.get('num_classes', 0) if cfg else 0
-        max_cls = (num_classes - 1) if num_classes > 1 else 9
-        self.draw_cls_spin.setMaximum(max_cls)
-        self.canvas.draw_cls = self.draw_cls_spin.value()
+    def _update_draw_cls_ui(self, select=None):
+        names = class_names(self._selected_model_cfg())
+        self.canvas.class_names = names
+        cur = self.draw_cls_combo.currentIndex() if select is None else select
+        self.draw_cls_combo.blockSignals(True)
+        self.draw_cls_combo.clear()
+        for i, n in enumerate(names):
+            self.draw_cls_combo.addItem(f'{n}  ({i})')
+        self.draw_cls_combo.setCurrentIndex(min(max(cur, 0), len(names) - 1))
+        self.draw_cls_combo.blockSignals(False)
+        self.canvas.draw_cls = max(self.draw_cls_combo.currentIndex(), 0)
+        self._refresh_shape_list()
+        self.canvas.update()
 
-    def _on_draw_cls_changed(self, val):
-        self.canvas.draw_cls = val
+    def _on_draw_cls_changed(self, idx):
+        self.canvas.draw_cls = max(idx, 0)
+
+    def _add_class(self):
+        cfg = self._selected_model_cfg()
+        if cfg is None:
+            return
+        name, ok = QInputDialog.getText(self, '클래스 추가', f'[{cfg["name"]}] 새 클래스 이름:')
+        name = name.strip()
+        if not ok or not name:
+            return
+        names = class_names(cfg)
+        if name in names:
+            self.statusBar().showMessage(f'"{name}" 은(는) 이미 있습니다')
+            return
+        # 끝에만 붙인다: 기존 번호가 바뀌면 이미 만든 txt 가 다른 클래스를 가리키게 된다
+        had = 'classes' in cfg
+        cfg['classes'] = names + [name]
+        if not self._save_config_or_warn():
+            if had:
+                cfg['classes'] = names
+            else:
+                cfg.pop('classes')
+            return
+        self._update_draw_cls_ui(select=len(names))
+        self.statusBar().showMessage(f'클래스 추가: {name} ({len(names)})')
+
+    def _new_label_set(self):
+        dlg = NewLabelSetDialog([m['name'] for m in self.models_cfg], self)
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.result_cfg:
+            return
+        self.models_cfg.append(dlg.result_cfg)
+        self.config['yolov11_models'] = self.models_cfg
+        if not self._save_config_or_warn():
+            self.models_cfg.pop()
+            return
+        self.label_combo.addItem(dlg.result_cfg['name'])
+        self.label_combo.setCurrentIndex(self.label_combo.count() - 1)
+        self._set_mode('sam')
+        self.statusBar().showMessage(
+            f'새 라벨 세트 [{dlg.result_cfg["name"]}] — 모델이 없으니 SAM 박스(4)로 칠하세요')
+
+    def _save_config_or_warn(self):
+        try:
+            save_config(self.config)
+            return True
+        except OSError as e:
+            QMessageBox.warning(self, '설정 저장 실패', f'visionforge.json 을 저장하지 못했습니다:\n{e}')
+            return False
+
+    def _weight_missing(self, cfg):
+        """추론 가중치가 없으면 상태줄 안내를 띄우고 True."""
+        wf = cfg.get('weight_file')
+        if not wf:
+            self.statusBar().showMessage(
+                f'[{cfg["name"]}] 은(는) 모델이 없는 라벨 세트입니다 — SAM 박스(4)로 칠하세요')
+            return True
+        if not (self.weights_dir / wf).exists():
+            self.statusBar().showMessage(f'모델 없음: {self.weights_dir / wf}')
+            return True
+        return False
+
+    def _on_sam_changed(self):
+        c = self.canvas
+        if self.cur_idx < 0 or c.sam_box is None:
+            return
+        if not self.sam.available():
+            self.statusBar().showMessage(f'SAM 가중치 없음: {self.sam.weight}')
+            return
+        W, H = c.orig_w, c.orig_h
+        box = (c.sam_box[0] * W, c.sam_box[1] * H, c.sam_box[2] * W, c.sam_box[3] * H)
+        pts = [(nx * W, ny * H, lb) for nx, ny, lb in c.sam_pts]
+        first = self.sam.pred is None
+        if first:
+            self.statusBar().showMessage('SAM 불러오는 중... (처음 한 번만)')
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            QApplication.processEvents()
+        try:
+            c.sam_poly = self.sam.segment(self.file_list[self.cur_idx], box, pts)
+        except Exception as e:
+            c.sam_poly = None
+            self.statusBar().showMessage(f'SAM 오류: {e}')
+            return
+        finally:
+            if first:
+                QApplication.restoreOverrideCursor()
+            c.update()
+        if c.sam_poly is None:
+            self.statusBar().showMessage('SAM: 잡힌 영역이 없습니다 — 박스를 다시 그려 보세요')
+        else:
+            self.statusBar().showMessage(
+                f'SAM [{c.cls_label(c.draw_cls)}]: 넘친 곳 우클릭, 빠진 곳 좌클릭 — 다음 박스·이미지 이동·저장 시 자동 확정 / Esc 버림')
 
     def _shape_list_context_menu(self, pos):
         row = self.shape_lw.currentRow()
         if row < 0 or row >= len(self.canvas.shapes):
             return
         current_cls = self.canvas.shapes[row]['cls']
-        cfg = self._selected_model_cfg()
-        num_classes = cfg.get('num_classes', 0) if cfg else 0
-        max_cls = (num_classes - 1) if num_classes > 1 else 9
+        names = class_names(self._selected_model_cfg())
 
         menu = QMenu(self)
-        cls_menu = menu.addMenu(f'클래스 변경 (현재: cls {current_cls})')
-        for i in range(max_cls + 1):
-            action = cls_menu.addAction(f'cls {i}')
+        cls_menu = menu.addMenu(f'클래스 변경 (현재: {self.canvas.cls_label(current_cls)})')
+        for i, n in enumerate(names):
+            action = cls_menu.addAction(f'{n}  ({i})')
             if i == current_cls:
                 action.setEnabled(False)
             else:
@@ -841,7 +1017,7 @@ class MainWindow(QMainWindow):
         item = self.shape_lw.item(shape_idx)
         if item:
             s = self.canvas.shapes[shape_idx]
-            item.setText(f'cls {s["cls"]} (#{shape_idx+1}) — {len(s["pts"])}pt')
+            item.setText(f'{self.canvas.cls_label(s["cls"])} (#{shape_idx+1}) — {len(s["pts"])}pt')
         self.canvas.update()
         if self.cur_idx >= 0:
             cur_path = self.file_list[self.cur_idx]
@@ -1075,7 +1251,7 @@ class MainWindow(QMainWindow):
         self.shape_lw.blockSignals(True)
         self.shape_lw.clear()
         for i, s in enumerate(self.canvas.shapes):
-            self.shape_lw.addItem(f'cls {s["cls"]} (#{i+1}) — {len(s["pts"])}pt')
+            self.shape_lw.addItem(f'{self.canvas.cls_label(s["cls"])} (#{i+1}) — {len(s["pts"])}pt')
         if 0 <= self.canvas.sel_idx < self.shape_lw.count():
             self.shape_lw.setCurrentRow(self.canvas.sel_idx)
         self.shape_lw.blockSignals(False)
@@ -1104,8 +1280,7 @@ class MainWindow(QMainWindow):
         cfg = self._selected_model_cfg()
         if cfg is None:
             return
-        if not (self.weights_dir / cfg['weight_file']).exists():
-            self.statusBar().showMessage(f'모델 없음: {self.weights_dir / cfg["weight_file"]}')
+        if self._weight_missing(cfg):
             return
         if self.test_mode:
             if not self._ensure_test_workspace(cfg):
@@ -1126,8 +1301,7 @@ class MainWindow(QMainWindow):
         cfg = self._selected_model_cfg()
         if cfg is None:
             return
-        if not (self.weights_dir / cfg['weight_file']).exists():
-            self.statusBar().showMessage(f'모델 없음: {self.weights_dir / cfg["weight_file"]}')
+        if self._weight_missing(cfg):
             return
         if self.test_mode:
             if not self._ensure_test_workspace(cfg):
@@ -1165,8 +1339,7 @@ class MainWindow(QMainWindow):
         cfg = self._selected_model_cfg()
         if cfg is None:
             return
-        if not (self.weights_dir / cfg['weight_file']).exists():
-            self.statusBar().showMessage(f'모델 없음: {self.weights_dir / cfg["weight_file"]}')
+        if self._weight_missing(cfg):
             return
         if self.test_mode:
             if not self._ensure_test_workspace(cfg):
@@ -1319,12 +1492,14 @@ class MainWindow(QMainWindow):
     def save_current(self):
         if self.cur_idx < 0:
             return
+        self.canvas.sam_commit()
         self._save_shapes_for_index(self.cur_idx, self.canvas.shapes)
         self.canvas.modified = False
         path = self.file_list[self.cur_idx].with_suffix('.txt')
         self.statusBar().showMessage(f'저장 완료: {path.name}')
 
     def save_all(self):
+        self.canvas.sam_commit()
         if not self.modified_set:
             self.statusBar().showMessage('저장할 변경사항이 없습니다')
             return
@@ -1534,6 +1709,8 @@ class MainWindow(QMainWindow):
         self._update_export_button()
 
     def _sync_canvas_to_cache(self):
+        # 확정 안 한 SAM 결과도 이미지를 넘기거나 저장할 때 자동으로 넣는다
+        self.canvas.sam_commit()
         if self.cur_idx >= 0:
             self.shapes_cache[self.file_list[self.cur_idx]] = copy.deepcopy(self.canvas.shapes)
             if self.canvas.modified:

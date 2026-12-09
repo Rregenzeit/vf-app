@@ -22,7 +22,7 @@ CONDA_CANDIDATES = [
 
 APP_FILES = [
     'main.py', 'main_window.py', 'canvas_widget.py', 'infer_worker.py',
-    'utils.py', 'yolox_seg.py', 'visionforge.json', 'icon.png',
+    'utils.py', 'yolox_seg.py', 'sam_helper.py', 'visionforge.json', 'icon.png',
 ]
 
 APP_DIR    = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).parent
