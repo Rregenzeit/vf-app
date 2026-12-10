@@ -9,19 +9,43 @@ _DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 APP_DIR     = Path(__file__).parent
 CONFIG_PATH = APP_DIR / 'visionforge.json'
+# 이 PC 전용 값(폴더 경로 등). git 에 넣지 않고, 같은 키가 있으면 visionforge.json 위에 덮는다.
+LOCAL_CONFIG_PATH = APP_DIR / 'visionforge.local.json'
 IMG_EXTS    = {'.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tif', '.tiff'}
 
 
-def load_config():
-    with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
+def _read_json(path):
+    with open(path, 'r', encoding='utf-8') as f:
         return json.load(f)
 
 
+def load_config():
+    config = _read_json(CONFIG_PATH)
+    if LOCAL_CONFIG_PATH.exists():
+        config.update(_read_json(LOCAL_CONFIG_PATH))
+    return config
+
+
 def save_config(config):
+    # 로컬 설정에서 온 값은 visionforge.json 에 쓰지 않고 원래 값을 남긴다
+    out = dict(config)
+    if LOCAL_CONFIG_PATH.exists():
+        base = _read_json(CONFIG_PATH)
+        for k in _read_json(LOCAL_CONFIG_PATH):
+            if k in base:
+                out[k] = base[k]
+            else:
+                out.pop(k, None)
     # 임시 파일에 쓰고 바꿔 끼워, 쓰다 실패해도 기존 설정이 남게 한다
     tmp = CONFIG_PATH.with_suffix('.json.tmp')
-    tmp.write_text(json.dumps(config, ensure_ascii=False, indent=4), encoding='utf-8')
+    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=4), encoding='utf-8')
     tmp.replace(CONFIG_PATH)
+
+
+def app_path(value):
+    """설정의 폴더 경로. 상대 경로는 앱 폴더 기준."""
+    p = Path(value)
+    return p if p.is_absolute() else APP_DIR / p
 
 
 def class_names(cfg):

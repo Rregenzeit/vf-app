@@ -1,7 +1,7 @@
 {
-    "workspace_dir": "D:/train/vf/workspace",
-    "dataset_dir": "D:/train/vf/dataset",
-    "weights_dir": "D:/train/vf/weights",
+    "workspace_dir": "workspace",
+    "dataset_dir": "dataset",
+    "weights_dir": "weights",
     "yolov11_models": [
         {
             "name": "backbone",
@@ -118,6 +118,23 @@
             ],
             "top_k": 20,
             "num_classes": 7
+        },
+        {
+            "name": "외상",
+            "class_name": "외상",
+            "classes": [
+                "outer"
+            ],
+            "crop_box": [
+                0,
+                0,
+                0,
+                0
+            ],
+            "train_size": [
+                0,
+                0
+            ]
         }
     ]
 }

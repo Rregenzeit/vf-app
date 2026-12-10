@@ -3,3 +3,6 @@ __pycache__/
 _backup_*/
 _build_exe/work/
 _build_exe/dist/
+visionforge.local.json
+visionforge.json.tmp
+venv/

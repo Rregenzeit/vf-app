@@ -21,7 +21,7 @@ from PyQt6.QtGui import (
 from utils import (
     load_config, parse_txt, to_txt_content, is_undetected,
     collect_delete_targets, workspace_paths, to_crop_shapes,
-    load_meta, save_meta, imread, imwrite, save_config, class_names,
+    load_meta, save_meta, imread, imwrite, save_config, class_names, app_path,
     APP_DIR, IMG_EXTS,
 )
 from canvas_widget import ImageCanvas
@@ -182,9 +182,9 @@ class MainWindow(QMainWindow):
 
         self.config        = load_config()
         self.models_cfg    = self.config.get('yolov11_models', [])
-        self.workspace_dir = Path(self.config.get('workspace_dir', 'D:/vf/workspace'))
-        self.dataset_dir   = Path(self.config.get('dataset_dir',  'D:/vf/dataset'))
-        self.weights_dir   = Path(self.config.get('weights_dir',  'D:/vf/weights'))
+        self.workspace_dir = app_path(self.config.get('workspace_dir', 'workspace'))
+        self.dataset_dir   = app_path(self.config.get('dataset_dir',  'dataset'))
+        self.weights_dir   = app_path(self.config.get('weights_dir',  'weights'))
         self.test_mode     = False
         self.image_dir     = None
         self.file_list     = []

@@ -18,7 +18,9 @@ import torch
 import torch.nn.functional as F
 from ultralytics.models.sam import SAM2Predictor
 
-WEIGHT = r'D:\train\vf\weights\sam2.1_b.pt'
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from utils import load_config, app_path  # noqa: E402  (VisionForge 설정의 weights_dir 을 같이 씀)
+WEIGHT = str(app_path(load_config().get('weights_dir', 'weights')) / 'sam2.1_b.pt')
 OUTLINE = {'on': True}
 FILL = {'on': False}   # 기본은 선만: 원본이 가려지지 않게
 WIN = 'SAM try - drag: box / L: include / R: exclude / W outline / Z undo / R reset / O open / Q quit'
