@@ -6,3 +6,9 @@ _build_exe/dist/
 visionforge.local.json
 visionforge.json.tmp
 venv/
+
+# 이 PC 작업용 (배포에 필요 없음)
+보고/
+_sam_try/
+CLAUDE.md
+*.exe.bak
