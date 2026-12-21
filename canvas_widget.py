@@ -16,6 +16,7 @@ COLORS = [
 SAM_LINE = QColor('#FFE600')
 SAM_POS  = QColor('#4FA3F7')   # 포함 점
 SAM_NEG  = QColor('#FF9A3C')   # 제외 점
+SAM_REBOX_PX = 30              # 박스가 있을 때 새 박스로 볼 최소 끌기(화면 픽셀)
 
 
 class ImageCanvas(QWidget):
@@ -383,8 +384,9 @@ class ImageCanvas(QWidget):
         if self.mode == 'sam':
             if self.sam_drag:
                 start = self.sam_drag[0]
-                # 5px 넘게 끌면 박스 그리기, 아니면 점 클릭으로 본다
-                moved = self.sam_drag[2] or abs(mx - start.x()) > 5 or abs(my - start.y()) > 5
+                dx, dy = abs(mx - start.x()), abs(my - start.y())
+                # 박스가 이미 있으면 클릭하다 끌린 것일 수 있어, 가로·세로 모두 크게 끌어야 새 박스로 본다
+                moved = min(dx, dy) > SAM_REBOX_PX if self.sam_box else max(dx, dy) > 5
                 self.sam_drag = [start, pos, moved]
                 self.update()
             return
@@ -454,7 +456,7 @@ class ImageCanvas(QWidget):
                 self.sam_pts, self.sam_poly = [], None
                 self.sam_changed.emit()
             elif self.sam_box:
-                self.sam_pts.append((*self.tn(end.x(), end.y()), 1))
+                self.sam_pts.append((*self.tn(start.x(), start.y()), 1))   # 끌렸어도 처음 누른 자리
                 self.sam_changed.emit()
             self.update()
             return
