@@ -4,14 +4,63 @@
 이미지 특징은 (이미지, 잘라낸 영역)마다 한 번만 계산하고, 클릭마다 디코더만 돌린다
 (4090 기준 특징 0.04초, 클릭 0.005~0.02초라 스레드 없이도 끊김이 없다).
 """
+import hashlib
+import urllib.request
 from pathlib import Path
 
 import cv2
 import numpy as np
+from PyQt6.QtCore import QThread, pyqtSignal
 
 from utils import imread
 
 SAM_WEIGHT = 'sam2.1_b.pt'
+SAM_URL    = f'https://github.com/ultralytics/assets/releases/download/v8.4.0/{SAM_WEIGHT}'
+SAM_SHA256 = 'f1a9cf2dd69d84bb463b5ad98246d03e2d47a130a9295db0ec967e6cd95e2e47'
+
+
+class SamDownload(QThread):
+    """SAM 가중치를 받는다. 임시 파일에 받아 해시가 맞을 때만 제자리에 놓는다."""
+    progress = pyqtSignal(int)   # 0~100
+    done     = pyqtSignal(str)   # 오류 문장, 성공이면 ''
+
+    def __init__(self, dst: Path, url=SAM_URL, sha256=SAM_SHA256):
+        super().__init__()
+        self.dst, self.url, self.sha256 = Path(dst), url, sha256
+        self._stopping = False
+
+    def stop(self):
+        self._stopping = True
+
+    def run(self):
+        tmp = self.dst.with_name(self.dst.name + '.part')
+        err = ''
+        try:
+            self.dst.parent.mkdir(parents=True, exist_ok=True)
+            h, got, last = hashlib.sha256(), 0, -1
+            with urllib.request.urlopen(self.url, timeout=10) as r, open(tmp, 'wb') as f:
+                total = int(r.headers.get('Content-Length') or 0)
+                while not self._stopping and (chunk := r.read(1 << 18)):
+                    f.write(chunk)
+                    h.update(chunk)
+                    got += len(chunk)
+                    pct = got * 100 // total if total else 0
+                    if pct != last:
+                        last = pct
+                        self.progress.emit(pct)
+            if self._stopping:
+                err = '취소됨'
+            elif h.hexdigest() != self.sha256:
+                err = '받은 파일이 온전하지 않습니다'
+            else:
+                tmp.replace(self.dst)
+        except Exception as e:
+            err = str(e) or type(e).__name__
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass   # 남아도 다음에 받을 때 덮어쓴다
+        self.done.emit(err)
 
 
 class SamHelper:

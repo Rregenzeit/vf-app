@@ -26,7 +26,7 @@ from utils import (
 )
 from canvas_widget import ImageCanvas
 from infer_worker import InferWorker
-from sam_helper import SamHelper
+from sam_helper import SamHelper, SamDownload, SAM_URL
 
 
 class ExportPreviewDialog(QDialog):
@@ -194,6 +194,8 @@ class MainWindow(QMainWindow):
         self.session_modified_set = set()
         self.infer_worker  = None
         self.sam = SamHelper(self.weights_dir)
+        self.sam_dl = None   # 받는 중일 때만 SamDownload
+        self.infer_txt0 = {}   # 추론을 맡길 때의 txt 내용 (기다리는 동안 저장했는지 비교)
         self.infer_pending = 0   # 제출했지만 결과(완료/오류)가 아직 안 온 작업 수
         self.infer_last_device = 'unknown'
         self.infer_stop_msg    = None
@@ -502,6 +504,13 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.progress_bar, 1)
         self.progress_bar.setVisible(False)
 
+        # 받는 동안 추론도 돌릴 수 있어 추론 진행 막대와 따로 둔다
+        self.sam_bar = QProgressBar()
+        self.sam_bar.setFormat('SAM 모델 받는 중 %p%')
+        self.sam_bar.setFixedHeight(16)
+        self.statusBar().addPermanentWidget(self.sam_bar, 1)
+        self.sam_bar.setVisible(False)
+
         QShortcut(QKeySequence('Ctrl+S'), self, self.save_current)
         QShortcut(QKeySequence('S'),      self, self.save_current)
         QShortcut(QKeySequence('A'),      self, lambda: self._navigate_safe(-1))
@@ -644,11 +653,43 @@ class MainWindow(QMainWindow):
             btn.setStyleSheet(_ON if mode == m else '')
         self._update_hint(m)
         if m == 'sam':
-            if not self.sam.available():
-                self.statusBar().showMessage(f'SAM 가중치 없음: {self.sam.weight}')
-            else:
+            if self.sam.available():
                 self.statusBar().showMessage('SAM: 칠할 영역을 박스로 드래그하세요')
+            else:
+                self._ask_sam_download()
             self.canvas.setFocus()
+
+    def _ask_sam_download(self):
+        if self.sam_dl:
+            return
+        reply = QMessageBox.question(
+            self, 'SAM 모델 받기',
+            'SAM 모델이 없습니다. 인터넷에서 받을까요? (약 155MB, 한 번만)\n\n'
+            f'저장 위치: {self.sam.weight}')
+        if reply != QMessageBox.StandardButton.Yes:
+            self.statusBar().showMessage('SAM 모델이 없습니다 — 4번을 다시 누르면 받을 수 있습니다')
+            return
+        self.sam_dl = SamDownload(self.sam.weight)
+        self.sam_dl.progress.connect(self.sam_bar.setValue)
+        self.sam_dl.done.connect(self._on_sam_downloaded)
+        self.sam_bar.setValue(0)
+        self.sam_bar.setVisible(True)
+        self.sam_dl.start()
+
+    def _on_sam_downloaded(self, err):
+        self.sam_dl.wait()
+        self.sam_dl = None
+        self.sam_bar.setVisible(False)
+        if err:
+            box = QMessageBox(QMessageBox.Icon.Warning, 'SAM 모델 받기 실패',
+                              f'SAM 모델을 받지 못했습니다: {err}\n\n'
+                              '4번을 누르면 다시 받습니다. 인터넷이 안 되는 PC라면 다른 PC에서 받아 넣어 주세요.\n'
+                              f'주소: {SAM_URL}\n넣을 곳: {self.sam.weight}', parent=self)
+            box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            box.exec()
+            return
+        self.statusBar().showMessage('SAM 모델을 받았습니다 — 칠할 영역을 박스로 드래그하세요')
+        self._on_sam_changed()   # 받는 동안 그려 둔 박스가 있으면 바로 칠한다
 
     def _move_to_screen_center(self):
         screen = self.screen()
@@ -747,6 +788,7 @@ class MainWindow(QMainWindow):
     def _start_inference_for_index(self, idx, cfg):
         img_path = self.file_list[idx]
         self._ensure_infer_worker()
+        self.infer_txt0[img_path] = self._txt_bytes(img_path)
         self.infer_pending += 1
         self.infer_worker.submit(img_path, cfg)
 
@@ -969,7 +1011,9 @@ class MainWindow(QMainWindow):
         if self.cur_idx < 0 or c.sam_box is None:
             return
         if not self.sam.available():
-            self.statusBar().showMessage(f'SAM 가중치 없음: {self.sam.weight}')
+            self.statusBar().showMessage(
+                'SAM 모델을 받는 중입니다 — 다 받으면 이 박스를 칠합니다' if self.sam_dl
+                else 'SAM 모델이 없습니다 — 4번을 다시 누르면 받을 수 있습니다')
             return
         W, H = c.orig_w, c.orig_h
         box = (c.sam_box[0] * W, c.sam_box[1] * H, c.sam_box[2] * W, c.sam_box[3] * H)
@@ -1274,6 +1318,26 @@ class MainWindow(QMainWindow):
 
     # ── 추론 실행 ────────────────────────────────────────────────────────
 
+    def _confirm_relabel(self, indexes):
+        """저장된 라벨이 추론 결과로 바뀌기 전에 묻는다. 추론할 index 목록을 돌려준다(취소면 빈 목록)."""
+        if self.test_mode:
+            return indexes   # 테스트 폴더의 사본이라 원래 라벨은 그대로다
+        # 깨져서 못 읽는 txt 도 내용이 있으면 묻는다
+        labeled = [i for i in indexes if self._txt_bytes(self.file_list[i])]
+        if not labeled:
+            return indexes
+        rest = [i for i in indexes if i not in set(labeled)]
+        B = QMessageBox.StandardButton
+        text = (f'{len(labeled)}장에 이미 저장된 라벨이 있습니다.\n'
+                '다시 추론하면 손으로 고친 것까지 추론 결과로 바뀝니다. 덮어쓸까요?')
+        if rest:
+            text += f'\n\nYes: 모두 추론 (라벨 덮어쓰기)\nNo: 저장된 라벨이 없는 {len(rest)}장만 추론'
+        reply = QMessageBox.question(self, '라벨 덮어쓰기 확인', text,
+                                     B.Yes | B.No | B.Cancel if rest else B.Yes | B.No, B.No)
+        if reply == B.Yes:
+            return indexes
+        return rest if reply == B.No else []
+
     def run_inference(self):
         if self.infer_busy:
             return
@@ -1288,6 +1352,8 @@ class MainWindow(QMainWindow):
         if self.test_mode:
             if not self._ensure_test_workspace(cfg):
                 return
+        if not self._confirm_relabel([self.cur_idx]):
+            return
         self.batch_infer_queue = []
         self.batch_infer_cfg   = None
         self.batch_infer_total = 0
@@ -1348,6 +1414,7 @@ class MainWindow(QMainWindow):
             if not self._ensure_test_workspace(cfg):
                 return
         indexes = [i for i, f in enumerate(self.file_list) if f.name in selected_names]
+        indexes = self._confirm_relabel(indexes)
         if not indexes:
             return
         self.batch_infer_cfg   = cfg
@@ -1369,6 +1436,11 @@ class MainWindow(QMainWindow):
         self.batch_infer_miss  = 0
         self.batch_infer_fail  = []
 
+    @staticmethod
+    def _txt_bytes(img_path):
+        txt = img_path.with_suffix('.txt')
+        return txt.read_bytes() if txt.exists() else b''
+
     def _has_unsaved_edits(self, idx):
         if idx == self.cur_idx and self.canvas.modified:
             return True
@@ -1377,7 +1449,7 @@ class MainWindow(QMainWindow):
     def _confirm_overwrite_edits(self, path):
         reply = QMessageBox.question(
             self, '추론 결과 적용',
-            f'"{path.name}" 에 저장하지 않은 편집이 있습니다.\n'
+            f'"{path.name}" 에 저장하지 않았거나 추론을 기다리는 동안 저장한 편집이 있습니다.\n'
             '추론 결과로 덮어쓸까요?\n(No: 편집 유지, 이 이미지의 추론 결과는 버림)',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1397,7 +1469,8 @@ class MainWindow(QMainWindow):
             target_idx = -1
 
         if target_idx >= 0 and (
-            not self._has_unsaved_edits(target_idx)
+            not (self._has_unsaved_edits(target_idx)
+                 or self._txt_bytes(source_path) != self.infer_txt0.get(source_path, b''))
             or self._confirm_overwrite_edits(source_path)
         ):
             if self.test_mode:
@@ -1489,6 +1562,14 @@ class MainWindow(QMainWindow):
         # 실행 중인 QThread 를 버리면 종료 시 크래시가 난다. 남은 한 장이 끝날 때까지 기다린다.
         self.infer_worker.wait()
         self.infer_worker = None
+
+    def _shutdown_workers(self):
+        self._shutdown_infer_worker()
+        if self.sam_dl:
+            self.sam_dl.done.disconnect()
+            self.sam_dl.stop()
+            self.sam_dl.wait()
+            self.sam_dl = None
 
     # ── 저장 ─────────────────────────────────────────────────────────────
 
@@ -1776,7 +1857,7 @@ class MainWindow(QMainWindow):
             self.modified_set.add(self.file_list[self.cur_idx])
 
         if not self.modified_set:
-            self._shutdown_infer_worker()
+            self._shutdown_workers()
             event.accept()
             return
         reply = QMessageBox.question(
@@ -1793,10 +1874,10 @@ class MainWindow(QMainWindow):
             if self.modified_set:
                 event.ignore()
             else:
-                self._shutdown_infer_worker()
+                self._shutdown_workers()
                 event.accept()
         elif reply == QMessageBox.StandardButton.Discard:
-            self._shutdown_infer_worker()
+            self._shutdown_workers()
             event.accept()
         else:
             event.ignore()
