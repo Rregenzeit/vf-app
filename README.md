@@ -224,55 +224,7 @@ Windows용입니다. NVIDIA GPU가 있으면 빠르고, 없어도 느리지만 �
 
 지금 모드의 단축키는 화면 오른쪽 아래에도 나옵니다.
 
-## 11. 문제가 생겼을 때
 
-| 증상 | 해결 |
-|---|---|
-| "실행 환경을 찾을 수 없습니다" / `env not found` | `setup.bat`을 먼저 실행합니다. |
-| 실행해도 창이 안 뜸 | 설치가 덜 됐을 수 있습니다. `setup.bat`을 다시 실행하면 빠진 것을 마저 설치합니다. |
-| "모델 없음: ..." | 그 경로에 모델 파일이 없습니다. `weights` 폴더에 넣습니다([목록](#모델-파일)). |
-| "모델이 없는 라벨 세트입니다" | 새로 만든 라벨 세트라 추론할 수 없습니다. SAM 박스로 칠합니다. |
-| "추론할 이미지가 없습니다 (모두 txt 존재)" | 모든 사진에 라벨 파일이 있습니다. 다시 추론하려면 사진을 골라 우클릭합니다(기존 라벨을 덮어쓸지 묻습니다). |
-| SAM 모델 받기 실패 | 인터넷을 확인하고 `4`를 다시 누릅니다. 인터넷이 안 되는 PC라면 다른 PC에서 [이 파일](https://github.com/ultralytics/assets/releases/download/v8.4.0/sam2.1_b.pt)을 받아 `weights` 폴더에 넣습니다. |
-| 첫 추론이나 첫 SAM이 느림 | 처음 한 번 모델을 불러오는 시간입니다. |
-| 계속 느림 | 추론 뒤 맨 아래 줄에 `device=cpu`가 나오면 GPU를 쓰지 못하는 상태입니다. |
-| 외곽선이 안 보임 | `H`를 눌러 봅니다. |
-| 단축키가 안 먹음 | 한/영 키로 영문 상태로 바꾸고 사진 화면을 한 번 클릭합니다. |
-| 학습데이터 만들기 버튼이 회색 | 테스트 모드이거나 `dataset` 폴더를 직접 연 상태입니다. |
-
-## 12. 관리자용: 모델 파일과 설정
-
-### 모델 파일
-
-저장소에는 들어 있지 않습니다. `weights` 폴더에 넣습니다. 쓰지 않을 부위의 모델은 없어도 됩니다.
-
-| 파일 | 쓰는 곳 | 크기 |
-|---|---|---:|
-| `bb_seg.torchscript` | backbone | 38MB |
-| `bf_seg.torchscript` | backfat | 38MB |
-| `hb_seg.torchscript` | halfbone | 37MB |
-| `mf_seg.torchscript` | multifidus | 37MB |
-| `pig_seg.torchscript` | pig | 37MB |
-| `section_seg.torchscript` | section (7클래스) | 37MB |
-| `yolox_seg_meta.json` | 부위별 마스크 임계값 (설정에 `mask_threshold`가 없을 때) | 4KB |
-| `sam2.1_b.pt` | SAM 박스. 없으면 프로그램이 받음 | 155MB |
-
-### 폴더 위치 바꾸기
-
-`visionforge.json`의 `workspace_dir`·`dataset_dir`·`weights_dir`는 프로그램 폴더 기준 상대 경로입니다(기본 `workspace`, `dataset`, `weights`).
-이 PC만 다른 위치를 쓰려면 프로그램 폴더에 `visionforge.local.json`을 만듭니다. git에 들어가지 않고, 같은 항목은 `visionforge.json`보다 우선합니다.
-
-```json
-{
-    "workspace_dir": "D:/train/vf/workspace",
-    "dataset_dir": "D:/train/vf/dataset",
-    "weights_dir": "D:/train/vf/weights"
-}
-```
-
-앱에서 추가한 라벨 세트와 클래스는 `visionforge.json`에 저장됩니다.
-
-### exe로 배포하기
 
 1. `_build_exe\build_exe.bat`으로 빌드합니다. 결과는 `_build_exe\dist\VisionForge.exe`입니다(빌드 환경은 bat 파일 위쪽 설명 참고).
 2. 새 폴더에 `VisionForge.exe`, `setup.bat`, `README.md`, `docs` 폴더, 모델을 넣은 `weights` 폴더를 담아 전달합니다. 받은 사람은 [1. 설치](#1-설치)를 따라 합니다.
