@@ -83,22 +83,19 @@ pause
 exit /b 1
 
 :install_deps
-echo [STEP 2] Installing base packages...
-"%PYTHON%" -m pip install pyqt6 opencv-python numpy
-IF ERRORLEVEL 1 exit /b 1
-
-echo [STEP 3] Checking GPU...
+REM torch versions must match requirements.txt
+echo [STEP 2] Checking GPU...
 nvidia-smi > nul 2>&1
 IF ERRORLEVEL 1 (
     echo No GPU - CPU version...
-    "%PYTHON%" -m pip install torch torchvision
+    "%PYTHON%" -m pip install torch==2.5.1 torchvision==0.20.1
 ) ELSE (
     echo GPU detected - CUDA version...
-    "%PYTHON%" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+    "%PYTHON%" -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
 )
 IF ERRORLEVEL 1 exit /b 1
 
-echo [STEP 4] Installing ultralytics...
-"%PYTHON%" -m pip install ultralytics
+echo [STEP 3] Installing requirements.txt...
+"%PYTHON%" -m pip install -r requirements.txt
 IF ERRORLEVEL 1 exit /b 1
 exit /b 0

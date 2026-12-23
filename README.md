@@ -26,6 +26,8 @@ Windows용입니다. NVIDIA GPU가 있으면 빠르고, 없어도 느리지만 �
 3. 폴더 안의 `setup.bat`을 더블클릭합니다. 필요한 프로그램을 인터넷에서 받으므로 시간이 걸립니다. `Setup complete!`가 나오면 창을 닫습니다. `[FAIL]`이 나오면 인터넷을 확인하고 `setup.bat`을 다시 실행합니다.
 4. 부위별 모델 파일을 프로그램 폴더 아래 `weights` 폴더에 넣습니다. 파일은 담당자에게 받습니다([목록](#모델-파일)).
    SAM 모델은 넣지 않아도 됩니다. 처음 쓸 때 프로그램이 받아 줍니다.
+
+설치되는 패키지와 버전은 `requirements.txt`에 있습니다. `setup.bat` 없이 직접 설치하려면 Python 3.11 환경에서 GPU용 torch를 먼저 받고(`pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121`, GPU가 없으면 `--index-url` 빼고) `pip install -r requirements.txt`를 실행합니다.
 5. `VisionForge.exe`를 실행합니다. exe가 없으면 `VisionForge_yolox.bat`을 실행합니다.
 
 ## 2. 5분 따라 하기
@@ -227,6 +229,6 @@ Windows용입니다. NVIDIA GPU가 있으면 빠르고, 없어도 느리지만 �
 
 
 1. `_build_exe\build_exe.bat`으로 빌드합니다. 결과는 `_build_exe\dist\VisionForge.exe`입니다(빌드 환경은 bat 파일 위쪽 설명 참고).
-2. 새 폴더에 `VisionForge.exe`, `setup.bat`, `README.md`, `docs` 폴더, 모델을 넣은 `weights` 폴더를 담아 전달합니다. 받은 사람은 [1. 설치](#1-설치)를 따라 합니다.
+2. 새 폴더에 `VisionForge.exe`, `setup.bat`, `requirements.txt`, `README.md`, `docs` 폴더, 모델을 넣은 `weights` 폴더를 담아 전달합니다. 받은 사람은 [1. 설치](#1-설치)를 따라 합니다.
 
 exe는 실행할 때마다 안에 든 소스(`.py`)를 자기 폴더에 덮어씁니다. 소스를 고쳤으면 **반드시 다시 빌드**해야 합니다. `visionforge.json`은 폴더에 없을 때만 만들어지므로 사용자가 추가한 라벨 세트는 유지됩니다.

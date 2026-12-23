@@ -1,0 +1,8 @@
+# VisionForge packages (Python 3.11). setup.bat installs these.
+# torch/torchvision: setup.bat installs them first (CUDA 12.1 build if a GPU is found); keep the versions in step with setup.bat.
+PyQt6==6.11.0
+opencv-python==4.14.0.94
+numpy==2.4.6
+torch==2.5.1
+torchvision==0.20.1
+ultralytics==8.4.121
